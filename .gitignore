@@ -1,0 +1,16 @@
+# Compiled bytecode & runtime data
+bin/
+*.class
+*.jar
+account_data.txt
+backup_account_data.txt
+stress_test_account.txt
+
+# IDE & OS files
+.idea/
+.vscode/
+nbproject/
+build.xml
+*.iml
+.DS_Store
+Thumbs.db
