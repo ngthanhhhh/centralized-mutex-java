@@ -44,6 +44,9 @@ public class ClientNode {
         void onDisconnected();
     }
 
+    private static final int FAILOVER_RETRY_INTERVAL_MS = 500;
+    private static final int FAILOVER_MAX_ATTEMPTS = 20;
+
     private final String clientId;
     private final String primaryHost;
     private final int primaryPort;
@@ -60,6 +63,9 @@ public class ClientNode {
     private volatile boolean usingBackup = false;
     private volatile State state = State.RELEASED;
     private volatile long currentLeaseToken = -1;
+    private volatile boolean hasRegistered = false;
+    private volatile boolean isFailingOver = false;
+
 
     private Thread listenerThread;
     private ScheduledExecutorService heartbeatScheduler;
@@ -78,6 +84,7 @@ public class ClientNode {
         if (isConnected) return;
         manualDisconnect = false;
         usingBackup = false;
+        hasRegistered = false;
         connectToEndpoint(primaryHost, primaryPort);
     }
 
@@ -134,19 +141,66 @@ public class ClientNode {
     private void handleConnectionLost() {
         closeSocketOnly();
 
-        // Đưa máy trạng thái về sạch (RELEASED) để chống kẹt nút bấm khi mất kết nối
-        currentLeaseToken = -1;
-        setState(State.RELEASED);
-
-        if (manualDisconnect || usingBackup || backupHost == null || backupHost.isEmpty() || backupPort <= 0) {
+        // Chỉ kích hoạt Auto-Failover nếu:
+        // 1. Không phải người dùng tự bấm ngắt
+        // 2. Đã từng REGISTER thành công với Primary (tránh failover nhầm khi bị từ chối do ID rỗng/trùng)
+        // 3. Chưa đang ở Backup và có cấu hình Backup hợp lệ
+        if (manualDisconnect || !hasRegistered || usingBackup
+                || backupHost == null || backupHost.isEmpty() || backupPort <= 0) {
+            setState(State.RELEASED);
+            currentLeaseToken = -1;
+            hasRegistered = false;
             if (listener != null) listener.onDisconnected();
             return;
         }
 
-        // TODO [Task 3 - Phi]: Hiện thực vòng lặp Auto-Failover retry sang Backup (500ms x 20 lần = 10s)
-        // khi Primary sập ngoài ý muốn (gọi listener.onFailoverStarted / connectToEndpoint(backupHost, backupPort) / listener.onFailoverSucceeded).
-        log(String.format("!!! Mất kết nối tới Primary [%s:%d].", primaryHost, primaryPort));
-        if (listener != null) listener.onDisconnected();
+        if (isFailingOver) return;
+        isFailingOver = true;
+        currentLeaseToken = -1;
+        setState(State.RELEASED);
+
+        log(String.format("!!! Mất kết nối tới Primary [%s:%d]! Bắt đầu Auto-Failover sang Backup [%s:%d] (retry 500ms trong 10s)...",
+                primaryHost, primaryPort, backupHost, backupPort));
+        if (listener != null) {
+            listener.onFailoverStarted(backupHost, backupPort);
+        }
+
+        Thread failoverThread = new Thread(() -> {
+            boolean reconnected = false;
+            for (int attempt = 1; attempt <= FAILOVER_MAX_ATTEMPTS && !manualDisconnect; attempt++) {
+                try {
+                    usingBackup = true;
+                    connectToEndpoint(backupHost, backupPort);
+                    reconnected = true;
+                    log(String.format(">>> AUTO-FAILOVER THÀNH CÔNG ở lần thử %d! Đã chuyển sang Backup Master [%s:%d].",
+                            attempt, backupHost, backupPort));
+                    if (listener != null) {
+                        listener.onFailoverSucceeded(backupHost, backupPort);
+                    }
+                    break;
+                } catch (IOException e) {
+                    usingBackup = false;
+                    if (attempt % 4 == 1 || attempt == FAILOVER_MAX_ATTEMPTS) {
+                        log(String.format("Đang chờ Backup [%s:%d] mở cổng... (lần thử %d/%d)",
+                                backupHost, backupPort, attempt, FAILOVER_MAX_ATTEMPTS));
+                    }
+                    try {
+                        Thread.sleep(FAILOVER_RETRY_INTERVAL_MS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+
+            isFailingOver = false;
+            if (!reconnected) {
+                hasRegistered = false;
+                log("!!! Auto-Failover thất bại sau 10 giây (Backup không phản hồi).");
+                if (listener != null) listener.onDisconnected();
+            }
+        }, "Client-Failover-" + clientId);
+        failoverThread.start();
     }
 
     private void handleIncomingMessage(Message msg) {
@@ -195,6 +249,7 @@ public class ClientNode {
             if (listener != null) listener.onError(err);
 
         } else if (Message.SYNC_BALANCE.equals(type)) {
+            hasRegistered = true;
             long bal = msg.getLong("balance", 0);
             if (listener != null) listener.onBalanceSynced(bal);
         }
@@ -260,6 +315,7 @@ public class ClientNode {
 
     public synchronized void disconnect() {
         manualDisconnect = true;
+        hasRegistered = false;
         closeSocketOnly();
         currentLeaseToken = -1;
         setState(State.RELEASED);
