@@ -58,7 +58,14 @@ public class CoordinatorServer implements MutexLockManager.MutexListener {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
 
     public CoordinatorServer(int port, long initialLeaseMs, ServerListener listener) {
-        this(port, "account_data.txt", BankAccountService.DEFAULT_BALANCE, initialLeaseMs, listener);
+        this(port, "account_data.txt", initialLeaseMs, listener);
+    }
+
+    public CoordinatorServer(int port, String dataFileName, long initialLeaseMs, ServerListener listener) {
+        this.port = port;
+        this.listener = listener;
+        this.bankService = new BankAccountService(dataFileName);
+        this.mutexManager = new MutexLockManager(initialLeaseMs, this);
     }
 
     public CoordinatorServer(int port, String dataFileName, long initialBalance, long initialLeaseMs, ServerListener listener) {

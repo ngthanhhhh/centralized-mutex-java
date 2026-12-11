@@ -89,8 +89,12 @@ public class ClientNode {
     }
 
     protected synchronized void connectToEndpoint(String host, int port) throws IOException {
+        connectToEndpoint(host, port, 2000);
+    }
+
+    protected synchronized void connectToEndpoint(String host, int port, int connectTimeoutMs) throws IOException {
         Socket s = new Socket();
-        s.connect(new InetSocketAddress(host, port), 2000);
+        s.connect(new InetSocketAddress(host, port), connectTimeoutMs);
         this.socket = s;
         this.reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
         this.writer = new PrintWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8), true);
@@ -167,10 +171,11 @@ public class ClientNode {
 
         Thread failoverThread = new Thread(() -> {
             boolean reconnected = false;
+            long deadlineMs = System.currentTimeMillis() + 12_000L;
             for (int attempt = 1; attempt <= FAILOVER_MAX_ATTEMPTS && !manualDisconnect; attempt++) {
                 try {
                     usingBackup = true;
-                    connectToEndpoint(backupHost, backupPort);
+                    connectToEndpoint(backupHost, backupPort, 600);
                     reconnected = true;
                     log(String.format(">>> AUTO-FAILOVER THÀNH CÔNG ở lần thử %d! Đã chuyển sang Backup Master [%s:%d].",
                             attempt, backupHost, backupPort));
@@ -178,17 +183,32 @@ public class ClientNode {
                         listener.onFailoverSucceeded(backupHost, backupPort);
                     }
                     break;
-                } catch (IOException e) {
+                } catch (IOException backupEx) {
                     usingBackup = false;
-                    if (attempt % 4 == 1 || attempt == FAILOVER_MAX_ATTEMPTS) {
-                        log(String.format("Đang chờ Backup [%s:%d] mở cổng... (lần thử %d/%d)",
-                                backupHost, backupPort, attempt, FAILOVER_MAX_ATTEMPTS));
-                    }
+                    // Nếu Primary khởi động lại ngay trước khi Backup kịp thăng cấp, nối lại Primary
                     try {
-                        Thread.sleep(FAILOVER_RETRY_INTERVAL_MS);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
+                        connectToEndpoint(primaryHost, primaryPort, 600);
+                        reconnected = true;
+                        log(String.format(">>> KẾT NỐI LẠI PRIMARY THÀNH CÔNG ở lần thử %d! [%s:%d] (Backup vẫn ở Standby).",
+                                attempt, primaryHost, primaryPort));
+                        if (listener != null) {
+                            listener.onFailoverSucceeded(primaryHost, primaryPort);
+                        }
                         break;
+                    } catch (IOException primaryEx) {
+                        if (System.currentTimeMillis() >= deadlineMs) {
+                            break;
+                        }
+                        if (attempt % 4 == 1 || attempt == FAILOVER_MAX_ATTEMPTS) {
+                            log(String.format("Đang chờ Backup [%s:%d] mở cổng hoặc Primary [%s:%d] phục hồi... (lần thử %d/%d)",
+                                    backupHost, backupPort, primaryHost, primaryPort, attempt, FAILOVER_MAX_ATTEMPTS));
+                        }
+                        try {
+                            Thread.sleep(FAILOVER_RETRY_INTERVAL_MS);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
                     }
                 }
             }
@@ -196,7 +216,7 @@ public class ClientNode {
             isFailingOver = false;
             if (!reconnected) {
                 hasRegistered = false;
-                log("!!! Auto-Failover thất bại sau 10 giây (Backup không phản hồi).");
+                log("!!! Auto-Failover thất bại (Backup lẫn Primary đều không phản hồi).");
                 if (listener != null) listener.onDisconnected();
             }
         }, "Client-Failover-" + clientId);

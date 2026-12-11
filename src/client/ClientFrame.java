@@ -497,11 +497,17 @@ public class ClientFrame extends JFrame implements ClientNode.ClientListener {
     }
 
     @Override
-    public void onFailoverSucceeded(String backupHost, int backupPort) {
+    public void onFailoverSucceeded(String host, int port) {
         SwingUtilities.invokeLater(() -> {
             setConnectedActionsEnabled(true);
-            setTitle("MÁY KHÁCH ATM - " + txtClientId.getText().trim() + " (BACKUP MASTER :" + backupPort + ")");
-            lblState.setText("AUTO-FAILOVER THÀNH CÔNG! Đã nối Backup Master [" + backupHost + ":" + backupPort + "]");
+            boolean onBackup = (clientNode != null && clientNode.isUsingBackup());
+            if (onBackup) {
+                setTitle("MÁY KHÁCH ATM - " + txtClientId.getText().trim() + " (BACKUP MASTER :" + port + ")");
+                lblState.setText("AUTO-FAILOVER THÀNH CÔNG! Đã nối Backup Master [" + host + ":" + port + "]");
+            } else {
+                setTitle("MÁY KHÁCH ATM - " + txtClientId.getText().trim() + " (PRIMARY :" + port + ")");
+                lblState.setText("ĐÃ KẾT NỐI LẠI PRIMARY! [" + host + ":" + port + "]");
+            }
             lblState.setBackground(new Color(212, 237, 218));
             lblState.setForeground(new Color(21, 87, 36));
         });
