@@ -41,10 +41,10 @@ public class BankAccountService {
 
     public BankAccountService(String fileName) {
         this.dataFile = Paths.get(fileName);
+        this.cachedBalance = DEFAULT_BALANCE;
         if (Files.exists(this.dataFile)) {
             this.cachedBalance = readBalanceFromFile();
         } else {
-            this.cachedBalance = DEFAULT_BALANCE;
             writeBalanceToFile(DEFAULT_BALANCE);
         }
     }
